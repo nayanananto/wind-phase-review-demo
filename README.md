@@ -71,6 +71,8 @@ After a forecast, ask `why was this phase selected?`. After retrieving past
 windows, ask `what does d mean here?`. Use `Now answer it in bengali.` for a
 Bengali answer. Suggested questions follow the current conversation.
 
+The system can also handle prompts with multiple tasks, such as`retrieve similar historical windows and find the closest and the farthest`.
+
 ## Run locally
 
 Use Python 3.10. Configure your LLM provider's API key and model name for
