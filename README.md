@@ -11,12 +11,12 @@ The public demo uses a fixed KBOS observation snapshot ending on 11 June 2026 at
 
 ## How it works
 
-Each question goes through a small LangGraph state machine. The graph is
-controlled, not free-form: a fixed set of steps passes a shared state from one
-step to the next. The LLM never decides which step runs.
+Each question goes through a controlled LangGraph state machine. The graph uses
+a fixed set of nodes and tools, so the LLM cannot invent actions or change a
+forecast. Requests may contain one task or several tasks in the same prompt.
 
 <p align="center">
-  <img src="docs/workflow_diagram.png" alt="Workflow diagram showing the web server starting a LangGraph state machine that loads session memory, detects follow-ups, routes a new request to one task, builds a prompt, calls the LangChain LLM, and saves the turn" width="100%">
+  <img src="docs/langgraph-workflow.png" alt="LangGraph workflow showing session memory, request rewriting, task planning, a controller and controlled-tool loop, response synthesis, checking, and finalization" width="100%">
 </p>
 
 ### Step by step
@@ -25,32 +25,40 @@ step to the next. The LLM never decides which step runs.
 session ID is used as the conversation thread. The first step loads that
 thread's past turns and last results from a small JSON memory file.
 
-**2. Follow-up or new request?** The graph checks whether the question refers
-back to the last answer, such as "why was this phase selected?". It does this
-with simple rules: stored memory plus cue words in the question.
+**2. Rewrite and plan.** `rewrite_request` resolves references to an earlier
+answer, such as "why was this phase selected?". It marks whether a follow-up
+should use results produced in the current prompt or evidence stored in session
+memory. `plan_request` then creates an ordered task queue. A single request has
+one task; a compound request can combine forecasting, retrieval, state
+explanation, and follow-up analysis.
 
-- **Follow-up:** the graph picks the most relevant notes from memory and asks
-  the LLM to answer using only those notes. It does not run any task again.
-- **New request:** a router picks one of three tasks based on LLM's decision and keyword matching as fallback. Sample questions are: predict the next wind phase, find similar past windows, or explain the current wind state.
-
-**3. Task, evidence, then explanation.** Each task runs ordinary Python code
-first:
+**3. Controller and controlled tools.** `task_controller` sends one queued task
+at a time to `controlled_tool_node`. That node can run:
 
 - **Forecaster:** predicts the next wind phase with a Markov chain. It counts
   which phase followed the current one in past data.
 - **Retriever:** finds the nearest historical windows using cosine similarity on
   embeddings.
-- **Explainer:** collects the current state and its regime profile.
+- **State explainer:** collects the current state and its regime profile.
+- **Follow-up analyser:** answers from current-turn results or selected session
+  memory without rerunning a forecast or retrieval unnecessarily.
 
-The result is an evidence pack. It is put into a prompt and sent to the LLM
-through LangChain (`ChatOpenAI`). The LLM only turns the evidence into plain
-language. It does not choose the task or change the prediction.
+After a task finishes, its structured result is stored and control returns to
+the controller. The loop continues until the queue is empty. Scientific tools
+run without the LLM and produce evidence that can be checked independently.
 
-**4. Save and reply.** The final step stores the result and a short trace in
-session memory, so the next question can build on it, and returns the answer.
+**4. Synthesize, check, and reply.** When new scientific tasks are complete,
+`synthesize_response` uses LangChain (`ChatOpenAI`) to turn their collected
+evidence into one grounded answer. A session-memory follow-up is answered from
+its selected memory evidence inside the same controlled-tool path, without a
+second LLM call. `critic_check` checks the result, and `finalize` stores the
+answer and execution trace before returning it to the interface.
 
-**LangGraph and LangChain.** LangGraph manages the flow: steps, shared state and
-routing. LangChain is only used as the LLM client inside those steps.
+**LangGraph and LangChain.** LangGraph manages shared state, task planning, the
+controller loop, tool execution, and follow-up handling. LangChain connects the
+approved evidence to the LLM for the final explanation. Deterministic routing
+rules are primary; an optional LLM fallback can only choose among the supported
+request types.
 
 Built with Python, FastAPI, LangChain, LangGraph, scikit-learn, and Docker.
 

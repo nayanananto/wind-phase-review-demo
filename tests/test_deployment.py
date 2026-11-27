@@ -86,7 +86,8 @@ class DeploymentTests(unittest.TestCase):
                     "question": question, "memory": memory, "trace": [],
                 })
                 self.assertEqual(rewritten["route"], "memory_followup")
-                self.assertEqual(rewritten["execution_mode"], "memory_only")
+                self.assertEqual(rewritten["followup_source"], "session_memory")
+                self.assertEqual(rewritten["rewrite"]["execution_mode"], "controlled_followup")
                 self.assertEqual(rewritten["question"], question)
         self.assertEqual(memory, {"last_tool_result": {"mode": "phase_forecast"}})
 

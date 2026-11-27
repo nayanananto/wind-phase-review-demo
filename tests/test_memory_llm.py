@@ -33,7 +33,7 @@ class MemoryLLMTests(unittest.TestCase):
         graph = self.graph(({"answer": "Smaller d means a closer wind-pattern match.", "evidence": []}, None))
         state = self.state()
         original = deepcopy(state)
-        result = graph._answer_from_memory(state)["result"]
+        result = graph._analyze_session_memory_followup(state)["result"]
         self.assertEqual(result["mode"], "llm_memory_rag_followup")
         self.assertTrue(result["memory_rag_debug"]["llm_used"])
         self.assertEqual(state, original)
@@ -46,7 +46,7 @@ class MemoryLLMTests(unittest.TestCase):
 
     def test_plain_prose_is_an_llm_answer_not_a_canned_fallback(self):
         graph = self.graph((None, "A smaller d means the past window is a closer match."))
-        result = graph._answer_from_memory(self.state())["result"]
+        result = graph._analyze_session_memory_followup(self.state())["result"]
         self.assertTrue(result["memory_rag_debug"]["llm_used"])
         self.assertEqual(result["llm_output_format"], "raw_text")
 
@@ -58,7 +58,7 @@ class MemoryLLMTests(unittest.TestCase):
             with self.subTest(response=response):
                 graph = self.graph(response)
                 with patch.object(graph, "_memory_rag_followup_text") as fallback:
-                    result = graph._answer_from_memory(self.state())["result"]
+                    result = graph._analyze_session_memory_followup(self.state())["result"]
                 fallback.assert_not_called()
                 self.assertEqual(result["mode"], "memory_rag_unavailable")
                 self.assertEqual(result["answer"], UNSUPPORTED_REQUEST_ANSWER)
@@ -67,21 +67,21 @@ class MemoryLLMTests(unittest.TestCase):
     def test_failure_diagnostics_distinguish_provider_errors(self):
         for category in ("timeout", "rate_limit", "authentication", "empty_response"):
             graph = self.graph(error={"category": category, "retryable": True})
-            result = graph._answer_from_memory(self.state())["result"]
+            result = graph._analyze_session_memory_followup(self.state())["result"]
             self.assertIn(category, result["memory_rag_debug"]["llm_fallback_reason"])
             self.assertNotIn("no valid JSON", result["memory_rag_debug"]["llm_fallback_reason"])
 
     def test_disabled_or_missing_llm_is_not_invoked(self):
         for enabled, available in ((False, True), (True, False)):
             graph = self.graph(enabled=enabled, available=available)
-            result = graph._answer_from_memory(self.state())["result"]
+            result = graph._analyze_session_memory_followup(self.state())["result"]
             graph.pipeline.reasoner.invoke_json_with_raw.assert_not_called()
             self.assertEqual(result["answer"], UNSUPPORTED_REQUEST_ANSWER)
 
     def test_exception_details_are_not_exposed(self):
         graph = self.graph()
         graph.pipeline.reasoner.invoke_json_with_raw.side_effect = RuntimeError("sk-private-key should not leak")
-        result = graph._answer_from_memory(self.state())["result"]
+        result = graph._analyze_session_memory_followup(self.state())["result"]
         self.assertNotIn("sk-private", json.dumps(result))
         self.assertEqual(result["memory_rag_debug"]["llm_error"]["category"], "memory_answer_error")
 
@@ -91,7 +91,7 @@ class MemoryLLMTests(unittest.TestCase):
             graph = self.graph(response)
             state = self.state()
             state["memory"]["last_review"] = {"action": "flag", "model_predicted_token": 2, "note": "Check evidence."}
-            result = graph._answer_from_memory(state)["result"]
+            result = graph._analyze_session_memory_followup(state)["result"]
             self.assertEqual(result["answer"], UNSUPPORTED_REQUEST_ANSWER)
 
     def test_core_llm_output_cannot_override_execution_fields(self):
