@@ -21,6 +21,9 @@ const PROMPTS = Object.freeze({
   explainRetrieved: "Explain the data in the retrieved historical windows.",
   retrievalDistance: "Explain what d (retrieval distance) means in the retrieved historical windows.",
   farthestWindow: "Which of the retrieved historical windows is farthest from the current window?",
+  compoundForecast: "Predict the next phase and explain why it was selected.",
+  compoundRetrieval: "Find similar historical windows and identify the closest and farthest one.",
+  compoundFull: "Explain the current state, predict the next phase, and retrieve similar historical windows.",
 });
 const EXPECTED_PROMPTS = Object.values(PROMPTS);
 const STARTER_PROMPTS = [PROMPTS.predictPhase, PROMPTS.explainState, PROMPTS.retrieveHistory];
@@ -28,6 +31,7 @@ const STYLE_PROMPTS = [PROMPTS.bangla];
 const FORECAST_PROMPTS = [PROMPTS.whyPhase, PROMPTS.alternatives];
 const HISTORY_PROMPTS = [PROMPTS.explainRetrieved, PROMPTS.retrievalDistance,
   PROMPTS.closestWindow, PROMPTS.farthestWindow];
+const COMPOUND_PROMPTS = [PROMPTS.compoundForecast, PROMPTS.compoundRetrieval, PROMPTS.compoundFull];
 
 const forecastResponse = (thread = "session-one") => ({ summary: {
   intent: "phase_prediction", mode: "deterministic_live_phase_prediction",
@@ -51,6 +55,15 @@ const stateResponse = (thread = "session-one") => ({ summary: {
 const followupResponse = () => ({ summary: {
   mode: "memory_rag_followup", agent_graph: { route: "memory_followup" },
   thread_id: "session-one", answer: "An explanation based on the previous evidence.",
+} });
+const compoundResponse = (taskPlan = ["explain_state", "phase_prediction", "retrieve_similar"]) => ({ summary: {
+  intent: "compound_request", mode: "compound_request", thread_id: "session-one",
+  agent_graph: { route: "compound_request", task_plan: taskPlan },
+  answer: "A combined explanation from the completed tools.",
+  top_phase_candidates: taskPlan.includes("phase_prediction")
+    ? forecastResponse().summary.top_phase_candidates : [],
+  similar_windows: taskPlan.includes("retrieve_similar")
+    ? historyResponse().summary.similar_windows : [],
 } });
 const availablePrompts = (ui) => JSON.parse(vm.runInContext(
   "JSON.stringify(getPromptSuggestions().map(item => item.prompt))", ui.context));
@@ -218,10 +231,10 @@ test("static welcome stays uncluttered while snapshot and LLM status are accurat
   assert.equal(disabled.nodes.get("llmStatus").textContent, "Deterministic explanations");
 });
 
-test("suggestion catalog has ten unique actions without repetitive explanation variants", async () => {
+test("suggestion catalog has thirteen unique actions including compound requests", async () => {
   const { context } = await loadUi();
   const catalog = JSON.parse(vm.runInContext("JSON.stringify(PROMPT_SUGGESTIONS)", context));
-  assert.equal(catalog.length, 10);
+  assert.equal(catalog.length, 13);
   assert.equal(new Set(catalog.map((item) => item.id)).size, catalog.length);
   const normalize = (value) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
   assert.equal(new Set(catalog.map((item) => normalize(item.prompt))).size, catalog.length);
@@ -293,7 +306,7 @@ test("every unlocked follow-up fills only its own prompt without submitting or s
   context.updateSuggestionProgress(PROMPTS.retrieveHistory, historyResponse());
   context.updateSuggestionProgress("Tell me more about these retrieved windows", followupResponse());
   const pool = availablePrompts(ui);
-  assert.deepEqual(pool, [...HISTORY_PROMPTS, ...STYLE_PROMPTS]);
+  assert.deepEqual(pool, [...HISTORY_PROMPTS, ...STYLE_PROMPTS, ...COMPOUND_PROMPTS]);
   const button = nodes.get("promptSuggestion");
   const input = nodes.get("question");
   for (const prompt of pool) {
@@ -314,15 +327,33 @@ test("successful forecast unlocks why/alternatives first but not historical comp
   await emit(ui.nodes.get("promptSuggestion"), "click");
   assert.deepEqual(availablePrompts(ui), STARTER_PROMPTS);
   ui.context.updateSuggestionProgress("Forecast the next wind regime", forecastResponse());
-  assert.deepEqual(availablePrompts(ui), [...FORECAST_PROMPTS, PROMPTS.explainState, PROMPTS.retrieveHistory]);
+  assert.deepEqual(availablePrompts(ui), [...FORECAST_PROMPTS, ...COMPOUND_PROMPTS,
+    PROMPTS.explainState, PROMPTS.retrieveHistory]);
   assert.equal(ui.nodes.get("promptSuggestion").dataset.prompt, PROMPTS.whyPhase);
 });
 
 test("history retrieval offers data, distance and window comparisons in order", async () => {
   const ui = await loadUi();
   ui.context.updateSuggestionProgress(PROMPTS.retrieveHistory, historyResponse());
-  assert.deepEqual(availablePrompts(ui), [...HISTORY_PROMPTS, PROMPTS.predictPhase, PROMPTS.explainState]);
+  assert.deepEqual(availablePrompts(ui), [...HISTORY_PROMPTS, ...COMPOUND_PROMPTS,
+    PROMPTS.predictPhase, PROMPTS.explainState]);
   assert.equal(ui.nodes.get("promptSuggestion").dataset.prompt, PROMPTS.explainRetrieved);
+});
+
+test("compound prompts unlock after a scientific result and record completed subrequests", async () => {
+  const ui = await loadUi();
+  assert.ok(COMPOUND_PROMPTS.every((prompt) => !availablePrompts(ui).includes(prompt)));
+  ui.context.updateSuggestionProgress(PROMPTS.predictPhase, forecastResponse());
+  assert.ok(COMPOUND_PROMPTS.every((prompt) => availablePrompts(ui).includes(prompt)));
+
+  ui.context.updateSuggestionProgress(PROMPTS.compoundRetrieval,
+    compoundResponse(["retrieve_similar", "followup_analysis"]));
+  const remaining = availablePrompts(ui);
+  assert.ok(!remaining.includes(PROMPTS.compoundRetrieval));
+  assert.ok(!remaining.includes(PROMPTS.closestWindow));
+  assert.ok(!remaining.includes(PROMPTS.farthestWindow));
+  assert.ok(remaining.includes(PROMPTS.compoundForecast));
+  assert.ok(remaining.includes(PROMPTS.compoundFull));
 });
 
 test("alternative comparisons require more than one returned phase candidate", async () => {
@@ -353,7 +384,7 @@ test("a retrieval explanation opens the Bangla follow-up and skips only the answ
   assert.ok(!availablePrompts(ui).includes(PROMPTS.bangla));
   ui.context.updateSuggestionProgress(PROMPTS.explainRetrieved, followupResponse());
   assert.deepEqual(availablePrompts(ui), [...HISTORY_PROMPTS.slice(1), ...STYLE_PROMPTS,
-    PROMPTS.predictPhase, PROMPTS.explainState]);
+    ...COMPOUND_PROMPTS, PROMPTS.predictPhase, PROMPTS.explainState]);
   ui.context.updateSuggestionProgress(PROMPTS.retrievalDistance, followupResponse());
   assert.deepEqual(availablePrompts(ui).slice(0, 2), [PROMPTS.closestWindow, PROMPTS.farthestWindow]);
 });
@@ -396,9 +427,11 @@ test("small talk, blocked questions and failures preserve the active branch and 
 test("state explanation unlocks only answer-style follow-ups and remaining starting actions", async () => {
   const ui = await loadUi();
   ui.context.updateSuggestionProgress(PROMPTS.explainState, stateResponse());
-  assert.deepEqual(availablePrompts(ui), [...STYLE_PROMPTS, PROMPTS.predictPhase, PROMPTS.retrieveHistory]);
+  assert.deepEqual(availablePrompts(ui), [...STYLE_PROMPTS, ...COMPOUND_PROMPTS,
+    PROMPTS.predictPhase, PROMPTS.retrieveHistory]);
   ui.context.updateSuggestionProgress("Explain the current wind state in Bangla", stateResponse());
-  assert.deepEqual(availablePrompts(ui), [PROMPTS.predictPhase, PROMPTS.retrieveHistory]);
+  assert.deepEqual(availablePrompts(ui), [...COMPOUND_PROMPTS,
+    PROMPTS.predictPhase, PROMPTS.retrieveHistory]);
 });
 
 test("completed follow-ups are skipped and a fresh core result makes them useful again", async () => {
@@ -420,14 +453,14 @@ test("switching core actions replaces the branch without leaking old follow-ups"
   const ui = await loadUi();
   ui.context.updateSuggestionProgress(PROMPTS.predictPhase, forecastResponse());
   ui.context.updateSuggestionProgress(PROMPTS.retrieveHistory, historyResponse());
-  assert.deepEqual(availablePrompts(ui), [...HISTORY_PROMPTS, PROMPTS.explainState]);
+  assert.deepEqual(availablePrompts(ui), [...HISTORY_PROMPTS, ...COMPOUND_PROMPTS, PROMPTS.explainState]);
   assert.ok(!availablePrompts(ui).includes(PROMPTS.whyPhase));
   ui.context.updateSuggestionProgress(PROMPTS.explainState, stateResponse());
-  assert.deepEqual(availablePrompts(ui), STYLE_PROMPTS);
+  assert.deepEqual(availablePrompts(ui), [...STYLE_PROMPTS, ...COMPOUND_PROMPTS]);
   assert.ok(!availablePrompts(ui).includes(PROMPTS.whyPhase));
   assert.ok(!availablePrompts(ui).includes(PROMPTS.closestWindow));
   ui.context.updateSuggestionProgress(PROMPTS.predictPhase, forecastResponse());
-  assert.deepEqual(availablePrompts(ui), FORECAST_PROMPTS);
+  assert.deepEqual(availablePrompts(ui), [...FORECAST_PROMPTS, ...COMPOUND_PROMPTS]);
 });
 
 test("finishing all eligible questions falls back to a nonempty starting-action carousel", async () => {
@@ -435,6 +468,11 @@ test("finishing all eligible questions falls back to a nonempty starting-action 
   ui.context.updateSuggestionProgress(PROMPTS.predictPhase, forecastResponse());
   ui.context.updateSuggestionProgress(PROMPTS.explainState, stateResponse());
   ui.context.updateSuggestionProgress(PROMPTS.retrieveHistory, historyResponse());
+  ui.context.updateSuggestionProgress(PROMPTS.compoundForecast,
+    compoundResponse(["phase_prediction", "followup_analysis"]));
+  ui.context.updateSuggestionProgress(PROMPTS.compoundRetrieval,
+    compoundResponse(["retrieve_similar", "followup_analysis"]));
+  ui.context.updateSuggestionProgress(PROMPTS.compoundFull, compoundResponse());
   for (const prompt of [...HISTORY_PROMPTS, ...STYLE_PROMPTS]) ui.context.updateSuggestionProgress(prompt, followupResponse());
   assert.deepEqual(availablePrompts(ui), STARTER_PROMPTS);
   ui.clock.tick(); ui.clock.finishFade();
@@ -472,7 +510,8 @@ test("new session, missing server memory and reload discard stale prerequisites"
   ui.context.updateSuggestionProgress(PROMPTS.predictPhase, forecastResponse());
   ui.context.updateSuggestionProgress(PROMPTS.retrieveHistory, historyResponse());
   ui.context.updateSuggestionProgress(PROMPTS.explainState, stateResponse("session-two"));
-  assert.deepEqual(availablePrompts(ui), [...STYLE_PROMPTS, PROMPTS.predictPhase, PROMPTS.retrieveHistory]);
+  assert.deepEqual(availablePrompts(ui), [...STYLE_PROMPTS, ...COMPOUND_PROMPTS,
+    PROMPTS.predictPhase, PROMPTS.retrieveHistory]);
   ui.context.updateSuggestionProgress("Explain the previous result", { summary: {
     mode: "memory_rag_missing_context", thread_id: "session-two", answer: "Run a core tool first.",
   } });

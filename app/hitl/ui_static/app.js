@@ -13,10 +13,14 @@ const PROMPT_SUGGESTIONS = [
   { id: "explain_retrieval", needs: "history", text: "Explain the retrieved data", prompt: "Explain the data in the retrieved historical windows.", asked: /\bexplain\b.*\b(?:data|rows|table|results)\b/ },
   { id: "retrieval_distance", needs: "history", text: "What does d mean here?", prompt: "Explain what d (retrieval distance) means in the retrieved historical windows.", asked: /\b(?:distance|d)\b.*\b(?:mean|means|meaning|stands|represent)\b|\b(?:what|explain)\b.*\b(?:distance|d)\b/ },
   { id: "farthest_window", needs: "history", text: "Which retrieved window is farthest?", prompt: "Which of the retrieved historical windows is farthest from the current window?", asked: /\b(?:farthest|furthest|least similar|most different)\b/ },
+  { id: "compound_forecast_reason", needs: "compound", text: "Forecast and explain the choice", prompt: "Predict the next phase and explain why it was selected." },
+  { id: "compound_retrieval_compare", needs: "compound", text: "Retrieve and compare past windows", prompt: "Find similar historical windows and identify the closest and farthest one." },
+  { id: "compound_full_review", needs: "compound", text: "Run the full wind review", prompt: "Explain the current state, predict the next phase, and retrieve similar historical windows." },
 ];
 
 // Follow the current branch, then offer explanation refinements and next actions.
 const EXPLANATION_SUGGESTIONS = ["explain_bengali"];
+const COMPOUND_SUGGESTIONS = ["compound_forecast_reason", "compound_retrieval_compare", "compound_full_review"];
 const PROMPT_HIERARCHY = {
   forecast: ["why_phase", "alternative_phases"],
   state: [],
@@ -53,12 +57,13 @@ function suggestionIsReady(suggestion) {
       && (suggestion.id !== "alternative_phases" || suggestionProgress.hasAlternatives))
     || (suggestion.needs === "history" && suggestionProgress.lastTopic === "history" && suggestionProgress.hasHistory
       && (suggestion.id !== "farthest_window" || suggestionProgress.hasHistoryComparison))
+    || (suggestion.needs === "compound" && Boolean(suggestionProgress.lastTopic))
     || (suggestion.needs === "answer" && suggestionProgress.lastTopic && suggestionProgress.canClarify);
 }
 
 function getPromptSuggestions() {
   const branch = PROMPT_HIERARCHY[suggestionProgress.lastTopic] || [];
-  const nextIds = [...branch, ...EXPLANATION_SUGGESTIONS,
+  const nextIds = [...branch, ...EXPLANATION_SUGGESTIONS, ...COMPOUND_SUGGESTIONS,
     ...PROMPT_SUGGESTIONS.filter((item) => item.needs === "start").map((item) => item.id)];
   const unused = nextIds.map((id) => PROMPT_SUGGESTIONS.find((item) => item.id === id))
     .filter((item) => suggestionIsReady(item) && !suggestionProgress.completed.has(item.id));
@@ -81,30 +86,35 @@ function updateSuggestionProgress(question, payload) {
   }
 
   const route = s.agent_graph?.route || s.intent;
+  const taskPlan = Array.isArray(s.agent_graph?.task_plan) ? s.agent_graph.task_plan : [];
   const hasAnswer = typeof s.answer === "string" && s.answer.trim().length > 0;
   const blocked = s.mode === "casual_conversation" || s.mode === "out_of_scope"
     || s.mode === "memory_rag_unavailable"
     || route === "out_of_scope" || s.error || String(s.mode || "").endsWith("error");
-  const forecast = !blocked && route === "phase_prediction"
+  const forecast = !blocked && (route === "phase_prediction" || taskPlan.includes("phase_prediction"))
     && Array.isArray(s.top_phase_candidates) && s.top_phase_candidates.length > 0;
-  const history = !blocked && route === "retrieve_similar"
+  const history = !blocked && (route === "retrieve_similar" || taskPlan.includes("retrieve_similar"))
     && Array.isArray(s.similar_windows) && s.similar_windows.length > 0;
-  const state = !blocked && route === "explain_state" && hasAnswer;
+  const state = !blocked && (route === "explain_state" || taskPlan.includes("explain_state")) && hasAnswer;
+  const compound = !blocked && route === "compound_request" && hasAnswer;
   const followup = !blocked && hasAnswer && (route === "memory_followup"
     || ["memory_rag_followup", "llm_memory_rag_followup"].includes(s.mode));
 
   if (forecast || history || state) {
-    const topic = forecast ? "forecast" : history ? "history" : "state";
+    const taskTopics = { phase_prediction: "forecast", retrieve_similar: "history", explain_state: "state" };
+    const plannedTopic = [...taskPlan].reverse().map((task) => taskTopics[task]).find(Boolean);
+    const topic = plannedTopic || (forecast ? "forecast" : history ? "history" : "state");
     suggestionProgress.lastTopic = topic;
-    suggestionProgress.canClarify = state;
+    suggestionProgress.canClarify = state || compound;
     // A fresh core result makes its own follow-up questions useful again.
     for (const suggestion of PROMPT_SUGGESTIONS) {
       if (suggestion.needs === topic || suggestion.needs === "answer") {
         suggestionProgress.completed.delete(suggestion.id);
       }
     }
-    const actionId = forecast ? "predict_phase" : history ? "retrieve_history" : "explain_state";
-    suggestionProgress.completed.add(actionId);
+    if (forecast) suggestionProgress.completed.add("predict_phase");
+    if (history) suggestionProgress.completed.add("retrieve_history");
+    if (state) suggestionProgress.completed.add("explain_state");
     if (forecast) {
       suggestionProgress.hasForecast = true;
       suggestionProgress.hasAlternatives = s.top_phase_candidates.length > 1;
@@ -115,14 +125,14 @@ function updateSuggestionProgress(question, payload) {
     }
   }
 
-  if ((followup || state) && suggestionProgress.lastTopic) {
+  if ((followup || state || compound) && suggestionProgress.lastTopic) {
     // A reason/data explanation opens the next level: a Bangla explanation.
     suggestionProgress.canClarify = true;
     const normalize = (text) => String(text || "").trim().toLowerCase()
       .replace(/\s+/g, " ").replace(/[.!?]+$/, "");
     const eligible = PROMPT_SUGGESTIONS.filter((item) => item.needs !== "start" && suggestionIsReady(item));
     const exact = eligible.find((item) => normalize(item.prompt) === normalize(question));
-    const asked = exact ? [exact] : eligible.filter((item) => item.asked?.test(normalize(question)));
+    const asked = eligible.filter((item) => item.id === exact?.id || item.asked?.test(normalize(question)));
     for (const item of asked) suggestionProgress.completed.add(item.id);
   }
   const nextPool = getPromptSuggestions().map((suggestion) => suggestion.id).join(",");
