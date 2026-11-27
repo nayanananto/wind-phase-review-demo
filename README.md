@@ -16,7 +16,7 @@ a fixed set of nodes and tools, so the LLM cannot invent actions or change a
 forecast. Requests may contain one task or several tasks in the same prompt.
 
 <p align="center">
-  <img src="docs/langgraph-workflow.png" alt="LangGraph workflow showing session memory, request rewriting, task planning, a controller and controlled-tool loop, response synthesis, checking, and finalization" width="100%">
+  <img src="docs/langgraph-workflow.png" alt="LangGraph workflow showing session memory, request rewriting, task planning, a controller and controlled-tool loop, response synthesis, checking, and finalization" width="55%">
 </p>
 
 ### Step by step
@@ -56,9 +56,9 @@ answer and execution trace before returning it to the interface.
 
 **LangGraph and LangChain.** LangGraph manages shared state, task planning, the
 controller loop, tool execution, and follow-up handling. LangChain connects the
-approved evidence to the LLM for the final explanation. Deterministic routing
-rules are primary; an optional LLM fallback can only choose among the supported
-request types.
+approved evidence to the LLM. The LLM produces grounded explanations and helps
+resolve ambiguous requests, while its routing choices remain restricted to the
+system's supported request types.
 
 Built with Python, FastAPI, LangChain, LangGraph, scikit-learn, and Docker.
 
